@@ -41,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
-          git fetch upstream main --tags
+          git fetch --no-tags upstream main
 
           behind_count=$(git rev-list --count HEAD..upstream/main)
           echo "Upstream commits ahead of fork main: ${behind_count}"
