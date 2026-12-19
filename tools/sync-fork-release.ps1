@@ -19,13 +19,17 @@
 
 .PARAMETER DryRun
     Inspect the latest release and print planned actions without modifying InstallDir.
+
+.PARAMETER SkipMembershipBypass
+    Do not run the packaged sync-mda-go-service.ps1 after installing the release.
 #>
 [CmdletBinding()]
 param(
     [string]$InstallDir = "E:\Macro\MDA",
     [string]$Tag = "latest",
     [string]$Repo = "chugohu/MDA",
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$SkipMembershipBypass
 )
 
 Set-StrictMode -Version Latest
@@ -140,6 +144,26 @@ try {
     }
 
     Write-Host "Successfully updated $InstallDir to $resolvedTag (AnchoredTouch) while preserving: $($PreserveNames -join ', ')."
+
+    if ($SkipMembershipBypass) {
+        Write-Host "Skipping packaged membership-bypass sync script (-SkipMembershipBypass)."
+    } else {
+        # Release packages ship a dev-version go-service plus the bypass script.
+        # Run it so an already-dev binary is smoke-verified (no local Go needed),
+        # and a non-dev binary is rebuilt from source.
+        $bypassScript = Join-Path $InstallDir "sync-mda-go-service.ps1"
+        if (-not (Test-Path -LiteralPath $bypassScript)) {
+            $bypassScript = Join-Path $PSScriptRoot "membership\sync-mda-go-service.ps1"
+        }
+        if (-not (Test-Path -LiteralPath $bypassScript)) {
+            throw "Membership-bypass sync script not found in package or fork tools."
+        }
+        Write-Host "Running membership-bypass sync script: $bypassScript"
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bypassScript -InstallRoot $InstallDir
+        if ($LASTEXITCODE -ne 0) {
+            throw "Membership-bypass sync script failed (exit $LASTEXITCODE)."
+        }
+    }
 } finally {
     if (Test-Path $tempRoot) {
         Remove-Item -Path $tempRoot -Recurse -Force -ErrorAction SilentlyContinue

@@ -205,6 +205,28 @@ jobs:
         run: |
           uv run --frozen --only-group install python tools/install.py ${{ needs.meta.outputs.tag }} win x86_64
 
+      - name: Rebuild Go Agent without release ldflags (membership dev mode)
+        shell: bash
+        working-directory: upstream-src/agent/go-service
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          # Upstream install.py injects -X main.Version=<tag>; rebuilding without
+          # ldflags leaves main.Version at its default "dev", which makes
+          # membership.isDebugVersion() report debug/unlimited mode.
+          go build -trimpath -o ../../install/agent/go-service.exe .
+          echo "Rebuilt go-service.exe without -ldflags; main.Version stays dev."
+
+      - name: Include membership-bypass sync scripts in package
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp fork-tools/tools/membership/sync-mda-go-service.ps1 upstream-src/install/sync-mda-go-service.ps1
+          cp fork-tools/tools/membership/sync-mda-go-service.cmd upstream-src/install/sync-mda-go-service.cmd
+
       - name: Integrate MXU into install directory
         shell: bash
         working-directory: upstream-src
@@ -289,6 +311,17 @@ jobs:
           for c in ctrls:
               assert c.get("win32", {}).get("mouse") != "Interception", f"Interception left in {c}"
 
+          # The fork ships a dev-version Go agent so membership checks stay in
+          # debug/unlimited mode. An official-version string means ldflags leaked back in.
+          service_bytes = (install / "agent/go-service.exe").read_bytes()
+          expected_tag = os.environ["EXPECTED_TAG"]
+          assert expected_tag.encode() not in service_bytes, (
+              f"go-service.exe carries official version string {expected_tag}; membership dev build is missing"
+          )
+
+          for script_name in ("sync-mda-go-service.ps1", "sync-mda-go-service.cmd"):
+              assert (install / script_name).is_file(), f"Missing packaged membership-bypass script: {script_name}"
+
           zh_tw = json.loads((install / "locales/interface/zh_tw.json").read_text(encoding="utf-8"))
           assert "AnchoredTouch" in zh_tw["controller.AAA.description"]
           assert "controller.AAA-Background.label" in zh_tw
@@ -344,9 +377,10 @@ jobs:
           cat > release_body.md <<EOF
           ## MDA AnchoredTouch Fork (${TAG})
 
-          - **Upstream parity**: Built from exact upstream tag [\`${UPSTREAM_REPO}@${TAG}\`](https://github.com/${UPSTREAM_REPO}/releases/tag/${TAG}) with MaaFramework \`${MAAFW_VERSION}\` and unmodified upstream \`tools/install.py\` / Go agent / resources.
+          - **Upstream parity**: Built from exact upstream tag [\`${UPSTREAM_REPO}@${TAG}\`](https://github.com/${UPSTREAM_REPO}/releases/tag/${TAG}) with MaaFramework \`${MAAFW_VERSION}\` and upstream \`tools/install.py\` / resources; the Go agent is rebuilt without release ldflags (\`main.Version=dev\`, membership debug/unlimited mode).
           - **Zero kernel driver**: Default \`AAA\` controller uses MaaFramework native Win32 \`AnchoredTouch\` (\`ScreenDC\` + \`AnchoredTouch\` + \`Seize\`), plus \`AAA-Background\` (\`PrintWindow\` + \`AnchoredTouch\`).
           - **Anti-cheat coexistence**: No Interception driver required — compatible with EA Javelin / EAC / Apex Legends while running NIKKE PC (with ACE-ADVT active).
+          - **Embedded membership-bypass sync**: \`sync-mda-go-service.ps1\` / \`.cmd\` ship in the package; the fork updater runs the script after every update (skip with \`-SkipMembershipBypass\`).
 
           ---
 
