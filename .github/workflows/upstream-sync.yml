@@ -1,0 +1,98 @@
+name: Upstream Sync
+
+on:
+  schedule:
+    # Run every 6 hours (offset from :00 to avoid cron load spikes)
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: "Force rebuild/republish the latest upstream release even if already published"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: "1204244136/MDA"
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    outputs:
+      need_release: ${{ steps.check_release.outputs.need_release }}
+      release_tag: ${{ steps.check_release.outputs.release_tag }}
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Sync main branch from upstream
+        env:
+          UPSTREAM_REPO: ${{ env.UPSTREAM_REPO }}
+          HAS_SYNC_PAT: ${{ secrets.SYNC_PAT != '' }}
+        run: |
+          set -euo pipefail
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch upstream main --tags
+
+          behind_count=$(git rev-list --count HEAD..upstream/main)
+          echo "Upstream commits ahead of fork main: ${behind_count}"
+
+          if [[ "$behind_count" -eq 0 ]]; then
+            echo "Fork main is already up to date with upstream/main."
+            exit 0
+          fi
+
+          workflow_changes=$(git diff --name-only HEAD..upstream/main -- .github/workflows/ || true)
+          if [[ -n "$workflow_changes" && "$HAS_SYNC_PAT" != "true" ]]; then
+            echo "::notice::Upstream modified workflow files (${workflow_changes}); skipping main push under GITHUB_TOKEN (configure SYNC_PAT secret to auto-push workflow changes). Release detection will still proceed directly from upstream tag."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git merge --no-edit upstream/main
+          git push origin HEAD:main
+          echo "Merged and pushed upstream/main successfully."
+
+      - name: Check for unreleased upstream tag
+        id: check_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_REPO: ${{ env.UPSTREAM_REPO }}
+          FORCE_RELEASE: ${{ inputs.force_release }}
+        run: |
+          set -euo pipefail
+          latest_tag=$(gh release view --repo "$UPSTREAM_REPO" --json tagName -q .tagName)
+          echo "Latest upstream release: ${latest_tag}"
+
+          need_release=false
+          if [[ "$FORCE_RELEASE" == "true" ]]; then
+            need_release=true
+          elif ! gh release view "$latest_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release ${latest_tag} not found on ${GITHUB_REPOSITORY}; scheduling build."
+            need_release=true
+          else
+            echo "Release ${latest_tag} already exists on ${GITHUB_REPOSITORY}."
+          fi
+
+          echo "release_tag=${latest_tag}" | tee -a "$GITHUB_OUTPUT"
+          echo "need_release=${need_release}" | tee -a "$GITHUB_OUTPUT"
+
+  release:
+    needs: sync
+    if: needs.sync.outputs.need_release == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/fork-release.yml
+    with:
+      tag: ${{ needs.sync.outputs.release_tag }}
+      force_release: ${{ inputs.force_release || false }}
