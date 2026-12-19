@@ -132,9 +132,21 @@ function Find-MuMuInstallation {
     return $null
 }
 
+function Invoke-NativeCapture {
+    param([string]$Exe, [string[]]$ArgumentList)
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $out = (& $Exe @ArgumentList 2>&1) | ForEach-Object { "$_" }
+        return ($out -join "`n")
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 function Invoke-MuMuManagerJson {
-    param([string]$ManagerExe, [string[]]$Args)
-    $raw = (& $ManagerExe @Args 2>&1) -join "`n"
+    param([string]$ManagerExe, [string[]]$ArgumentList)
+    $raw = Invoke-NativeCapture -Exe $ManagerExe -ArgumentList $ArgumentList
     try {
         return ($raw | ConvertFrom-Json)
     } catch {
@@ -324,37 +336,36 @@ Write-Log ("找到 MuMu 12：{0}" -f $mumu.RootDir) "OK"
 Write-Log ("  MuMuManager: {0}" -f $mumu.ManagerExe)
 Write-Log ("  ADB        : {0}" -f $mumu.AdbExe)
 
-# Configure VM settings for MDA (1920x1080 16:9, background keep-alive, landscape)
-Write-Log ("配置 MuMu 實例 #{0}（1920x1080 / 16:9 / 4C4G / 背景保活）..." -f $VmIndex)
+# Configure VM settings for MDA (1920x1080 16:9, background keep-alive, no quit popup)
+Write-Log ("配置 MuMu 實例 #{0}（1920x1080 / 16:9 / 60FPS / 背景保活）..." -f $VmIndex)
 $settingPairs = @(
-    @("resolution_mode", "custom"),
-    @("resolution_width.custom", "1920"),
-    @("resolution_height.custom", "1080"),
-    @("resolution_dpi.custom", "320"),
-    @("vm_cpu", "4"),
-    @("vm_memory", "4096"),
+    @("app_keptlive", "true"),
     @("keep_alive", "true"),
     @("background_keepalive", "true"),
     @("dynamic_adjust_frame_rate", "false"),
-    @("max_frame_rate", "60")
+    @("max_frame_rate", "60"),
+    @("quit_confirm", "false"),
+    @("force_discrete_graphics", "true"),
+    @("resolution_mode", "tablet.1")
 )
 foreach ($kv in $settingPairs) {
     try {
-        & $mumu.ManagerExe setting -v $VmIndex -k $kv[0] -val $kv[1] 2>$null | Out-Null
+        $null = Invoke-NativeCapture -Exe $mumu.ManagerExe -ArgumentList @("setting", "-v", "$VmIndex", "-k", $kv[0], "-val", $kv[1])
     } catch { }
 }
 Write-Log "已套用建議模擬器設定（不支援的鍵名已自動略過）。" "OK"
 
 $adbHost = "127.0.0.1"
 $adbPort = 16384 + ($VmIndex * 32)
-$devName = "MuMu12 (VM $VmIndex)"
+$devName = "Android Device-MuMuPlayer v5+"
 
 if (-not $SkipBoot) {
-    $info = Invoke-MuMuManagerJson -ManagerExe $mumu.ManagerExe -Args @("info", "-v", "$VmIndex")
+    $info = Invoke-MuMuManagerJson -ManagerExe $mumu.ManagerExe -ArgumentList @("info", "-v", "$VmIndex")
+    if ($info.PSObject.Properties["$VmIndex"]) { $info = $info."$VmIndex" }
     $isRunning = ($null -ne $info.PSObject.Properties["is_process_started"] -and $info.is_process_started -eq $true)
     if (-not $isRunning) {
         Write-Log ("啟動 MuMu 實例 #{0}..." -f $VmIndex)
-        & $mumu.ManagerExe control -v $VmIndex launch | Out-Null
+        $null = Invoke-NativeCapture -Exe $mumu.ManagerExe -ArgumentList @("control", "-v", "$VmIndex", "launch")
     } else {
         Write-Log ("MuMu 實例 #{0} 已在運行中。" -f $VmIndex) "OK"
     }
@@ -363,15 +374,19 @@ if (-not $SkipBoot) {
     $deadline = (Get-Date).AddSeconds(90)
     $booted = $false
     while ((Get-Date) -lt $deadline) {
-        $info = Invoke-MuMuManagerJson -ManagerExe $mumu.ManagerExe -Args @("info", "-v", "$VmIndex")
+        $info = Invoke-MuMuManagerJson -ManagerExe $mumu.ManagerExe -ArgumentList @("info", "-v", "$VmIndex")
+        if ($info.PSObject.Properties["$VmIndex"]) { $info = $info."$VmIndex" }
         if ($info.PSObject.Properties["adb_host_ip"] -and $info.adb_host_ip) { $adbHost = "$($info.adb_host_ip)" }
         if ($info.PSObject.Properties["adb_port"] -and $info.adb_port) { $adbPort = [int]$info.adb_port }
-        if ($info.PSObject.Properties["name"] -and $info.name) { $devName = "MuMu12-$($info.name)" }
+        if ($info.PSObject.Properties["name"] -and $info.name) {
+            $suffix = if ($mumu.IsV5) { "MuMuPlayer v5+" } else { "MuMuPlayer v4" }
+            $devName = "$($info.name)-$suffix"
+        }
 
         if ($mumu.AdbExe) {
             $addr = "${adbHost}:${adbPort}"
-            & $mumu.AdbExe connect $addr 2>$null | Out-Null
-            $bootProp = (& $mumu.AdbExe -s $addr shell getprop sys.boot_completed 2>$null) -join ""
+            $null = Invoke-NativeCapture -Exe $mumu.AdbExe -ArgumentList @("connect", $addr)
+            $bootProp = Invoke-NativeCapture -Exe $mumu.AdbExe -ArgumentList @("-s", $addr, "shell", "getprop", "sys.boot_completed")
             if ($bootProp.Trim() -eq "1") {
                 $booted = $true
                 break
@@ -389,11 +404,11 @@ if (-not $SkipBoot) {
     # Optional APK install
     if ($ApkPath -and (Test-Path $ApkPath)) {
         Write-Log "安裝 APK：$ApkPath"
-        & $mumu.AdbExe -s $adbAddr install -r $ApkPath
+        $null = Invoke-NativeCapture -Exe $mumu.AdbExe -ArgumentList @("-s", $adbAddr, "install", "-r", $ApkPath)
     }
 
     # Check installed NIKKE package
-    $pkgs = (& $mumu.AdbExe -s $adbAddr shell pm list packages 2>$null) -join "`n"
+    $pkgs = Invoke-NativeCapture -Exe $mumu.AdbExe -ArgumentList @("-s", $adbAddr, "shell", "pm", "list", "packages")
     $nikkePkg = $null
     foreach ($cand in @("com.gamamobi.nikke", "com.proximabeta.nikke", "com.tencent.nikke")) {
         if ($pkgs -match [regex]::Escape($cand)) { $nikkePkg = $cand; break }

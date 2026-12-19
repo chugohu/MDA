@@ -17,11 +17,14 @@ Write-Info "===== 清理 MuMu 12 / ADB 背景進程（為 Apex Legends 做好零
 
 # 1. Gracefully shutdown all MuMu VMs via MuMuManager.exe if present
 $mgrCandidates = @(
-    "E:\Program Files\Netease\MuMu Player 12\shell\MuMuManager.exe",
+    "E:\Program Files\Netease\MuMuPlayer\nx_main\MuMuManager.exe",
     "E:\Program Files\Netease\MuMu Player 12\nx_main\MuMuManager.exe",
+    "E:\Program Files\Netease\MuMu Player 12\shell\MuMuManager.exe",
     "E:\Program Files\Netease\MuMuPlayer-12.0\shell\MuMuManager.exe",
     "E:\Program Files\Netease\MuMuPlayerGlobal-12.0\shell\MuMuManager.exe",
+    "D:\Program Files\Netease\MuMuPlayer\nx_main\MuMuManager.exe",
     "D:\Program Files\Netease\MuMu Player 12\shell\MuMuManager.exe",
+    "C:\Program Files\Netease\MuMuPlayer\nx_main\MuMuManager.exe",
     "C:\Program Files\Netease\MuMu Player 12\shell\MuMuManager.exe"
 )
 $mgr = $mgrCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1

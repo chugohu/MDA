@@ -36,24 +36,34 @@ if ($LASTEXITCODE -ne 0) { throw "MuMu 12 初始化失敗 (exit $LASTEXITCODE)" 
 # 2. Optionally launch NIKKE Android app inside MuMu
 if ($LaunchNikke) {
     $adbExe = @(
+        "E:\Program Files\Netease\MuMuPlayer\nx_main\adb.exe",
+        "E:\Program Files\Netease\MuMu Player 12\nx_main\adb.exe",
         "E:\Program Files\Netease\MuMu Player 12\shell\adb.exe",
         "E:\Program Files\Netease\MuMuPlayer-12.0\shell\adb.exe",
         "E:\Program Files\Netease\MuMuPlayerGlobal-12.0\shell\adb.exe",
-        "E:\Program Files\Netease\MuMu Player 12\nx_main\adb.exe",
+        "D:\Program Files\Netease\MuMuPlayer\nx_main\adb.exe",
         "D:\Program Files\Netease\MuMu Player 12\shell\adb.exe",
+        "C:\Program Files\Netease\MuMuPlayer\nx_main\adb.exe",
         "C:\Program Files\Netease\MuMu Player 12\shell\adb.exe"
     ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 
     if ($adbExe) {
         $addr = "127.0.0.1:" + (16384 + ($VmIndex * 32))
-        $pkgs = (& $adbExe -s $addr shell pm list packages 2>$null) -join "`n"
-        $pkg = @("com.gamamobi.nikke", "com.proximabeta.nikke", "com.tencent.nikke") | Where-Object { $pkgs -match [regex]::Escape($_) } | Select-Object -First 1
-        if ($pkg) {
-            Write-Step "在 MuMu 內啟動 NIKKE ($pkg)..."
-            & $adbExe -s $addr shell monkey -p $pkg -c android.intent.category.LAUNCHER 1 2>$null | Out-Null
-            Start-Sleep -Seconds 5
-        } else {
-            Write-Step "MuMu 內尚未安裝 NIKKE，請先於模擬器內安裝。" "WARN"
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            & $adbExe connect $addr 2>&1 | Out-Null
+            $pkgs = (& $adbExe -s $addr shell pm list packages 2>&1) -join "`n"
+            $pkg = @("com.gamamobi.nikke", "com.proximabeta.nikke", "com.tencent.nikke") | Where-Object { $pkgs -match [regex]::Escape($_) } | Select-Object -First 1
+            if ($pkg) {
+                Write-Step "在 MuMu 內啟動 NIKKE ($pkg)..."
+                & $adbExe -s $addr shell monkey -p $pkg -c android.intent.category.LAUNCHER 1 2>&1 | Out-Null
+                Start-Sleep -Seconds 5
+            } else {
+                Write-Step "MuMu 內尚未安裝 NIKKE，請先於模擬器內安裝。" "WARN"
+            }
+        } finally {
+            $ErrorActionPreference = $prevEap
         }
     }
 }
